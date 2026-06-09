@@ -1,124 +1,89 @@
-import streamlit as st
-import pandas as pd
-import datetime
+from flask import Flask, request, jsonify, send_from_directory
 import os
+import pandas as pd
 
-# --- 設定 ---
-st.set_page_config(page_title="SSQ Evaluation", layout="wide")
+app = Flask(__name__, static_folder='static', static_url_path='')
 
-# 質問項目
-QUESTIONS = [
-    "1. 一般的な不快感 (General discomfort)",
-    "2. 疲労感 (Fatigue)",
-    "3. 頭痛 (Headache)",
-    "4. 眼精疲労 (Eyestrain)",
-    "5. 焦点の合わせづらさ (Difficulty focusing)",
-    "6. 唾液の増加 (Increased salivation)",
-    "7. 発汗 (Sweating)",
-    "8. 吐き気 (Nausea)",
-    "9. 集中力の低下 (Difficulty concentrating)",
-    "10. 頭の重さ (Fullness of head)",
-    "11. 視界のぼやけ (Blurred vision)",
-    "12. めまい(目を開けた状態) (Dizzy eyes open)",
-    "13. めまい(目を閉じた状態) (Dizzy eyes closed)",
-    "14. 回転性のめまい (Vertigo)",
-    "15. 胃の不快感 (Stomach awareness)",
-    "16. げっぷ (Burping)"
-]
+# Serve index.html as the home page
+@app.route('/')
+def index():
+    return send_from_directory(app.static_folder, 'index.html')
 
-OPTIONS = ["0: 全くなし (None)", "1: わずかにあり (Slight)", "2: 中程度あり (Moderate)", "3: 強くあり (Severe)"]
+# Save endpoint
+@app.route('/api/save', methods=['POST'])
+def save_results():
+    try:
+        data = request.get_json()
+        if not data:
+            return jsonify({"status": "error", "message": "No JSON data received"}), 400
 
-# --- 状態管理 (Session State) ---
-if 'phase' not in st.session_state:
-    st.session_state.phase = 0
-if 'subject_id' not in st.session_state:
-    st.session_state.subject_id = ""
-if 'results' not in st.session_state:
-    st.session_state.results = {}
+        subject_id = data.get("Subject_ID")
+        if not subject_id:
+            return jsonify({"status": "error", "message": "Subject_ID is required"}), 400
 
-def next_phase():
-    st.session_state.phase += 1
+        # Check for Supabase configuration
+        supabase_url = os.environ.get("SUPABASE_URL")
+        supabase_key = os.environ.get("SUPABASE_KEY")
 
-def save_data():
-    df = pd.DataFrame([st.session_state.results])
-    filename = "ssq_results.csv"
-    
-    # CSVが存在しない場合はヘッダー付きで新規作成、存在する場合は追記
-    if not os.path.isfile(filename):
-        df.to_csv(filename, index=False, encoding='utf-8-sig')
-    else:
-        df.to_csv(filename, mode='a', header=False, index=False, encoding='utf-8-sig')
-    st.session_state.phase += 1
-
-# --- UI構築 ---
-st.title("VR酔い 定量評価 (SSQ)")
-
-# フェーズ0: 被験者ID入力
-if st.session_state.phase == 0:
-    st.header("実験を開始します")
-    subject_id = st.text_input("被験者IDを入力してください", value=st.session_state.subject_id)
-    if st.button("次へ (Start)"):
-        if subject_id:
-            st.session_state.subject_id = subject_id
-            st.session_state.results['Subject_ID'] = subject_id
-            st.session_state.results['Date'] = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-            next_phase()
-            st.rerun()
+        if supabase_url and supabase_key:
+            # --- Scenario B: Vercel / Production with Supabase ---
+            try:
+                from supabase import create_client
+                supabase_client = create_client(supabase_url, supabase_key)
+                
+                # Insert data directly into the 'ssq_results' table
+                # The keys in the dictionary match the column names in Postgres
+                response = supabase_client.table("ssq_results").insert(data).execute()
+                
+                return jsonify({
+                    "status": "success",
+                    "destination": "supabase",
+                    "message": "Data successfully saved to Supabase database"
+                }), 200
+            except Exception as e:
+                # Log error and return failure
+                print(f"Supabase insertion failed: {str(e)}")
+                return jsonify({
+                    "status": "error",
+                    "message": f"Failed to save to Supabase: {str(e)}"
+                }), 500
         else:
-            st.warning("被験者IDを入力してください。")
-
-# フェーズ1, 3, 5, 7: アンケート回答画面
-elif st.session_state.phase in [1, 3, 5, 7]:
-    titles = {
-        1: "【前半：負担の少ない条件】 視聴前 SSQ①",
-        3: "【前半：負担の少ない条件】 視聴後 SSQ①",
-        5: "【後半：負担の大きい条件】 視聴前 SSQ②",
-        7: "【後半：負担の大きい条件】 視聴後 SSQ②"
-    }
-    st.header(titles[st.session_state.phase])
-    st.write("各項目について、現在の状態に最も近いものを選択してください。")
-    
-    with st.form(key=f'form_{st.session_state.phase}'):
-        answers = {}
-        for q in QUESTIONS:
-            answers[q] = st.radio(q, OPTIONS, horizontal=True)
+            # --- Scenario A: Local Execution ---
+            filename = "ssq_results.csv"
             
-        submit_button = st.form_submit_button(label='回答を記録して次へ')
-        
-        if submit_button:
-            # スコアの数値(0~3)だけを抽出して保存
-            prefix = f"Phase_{st.session_state.phase}_"
-            for q, ans in answers.items():
-                st.session_state.results[prefix + q.split('.')[0]] = int(ans[0])
-            next_phase()
-            st.rerun()
+            # Reconstruct ordered columns: Subject_ID, Date, and all questions for phases 1, 3, 5, 7
+            ordered_cols = ["Subject_ID", "Date"]
+            for phase in [1, 3, 5, 7]:
+                for q in range(1, 17):
+                    ordered_cols.append(f"Phase_{phase}_{q}")
 
-# フェーズ2, 4, 6: 指示画面（映像視聴・休憩）
-elif st.session_state.phase in [2, 4, 6]:
-    instructions = {
-        2: ("「最適値」の映像を、3分間見続けてください。", "映像視聴完了"),
-        4: ("【休憩】\n15〜30分程度、休憩してください。", "休憩完了"),
-        6: ("「従来手法 (65mm)」の映像を、3分間見続けてください。", "映像視聴完了")
-    }
-    
-    text, btn_label = instructions[st.session_state.phase]
-    st.header("指示")
-    st.info(text)
-    
-    if st.button(btn_label):
-        next_phase()
-        st.rerun()
+            # Create standard Pandas dataframe row
+            df_row = {}
+            for col in ordered_cols:
+                # Ensure keys exist or map default value (none/empty)
+                df_row[col] = data.get(col, "")
 
-# フェーズ8: 保存処理
-elif st.session_state.phase == 8:
-    save_data()
-    st.rerun()
+            df = pd.DataFrame([df_row])
+            df = df[ordered_cols] # Ensure exact column order
 
-# フェーズ9: 完了画面
-elif st.session_state.phase == 9:
-    st.success("すべてのプロセスが完了しました。データは正常に保存されました。")
-    if st.button("次の被験者へ (Reset)"):
-        st.session_state.phase = 0
-        st.session_state.subject_id = ""
-        st.session_state.results = {}
-        st.rerun()
+            # Append to file
+            if not os.path.isfile(filename):
+                df.to_csv(filename, index=False, encoding='utf-8-sig')
+            else:
+                df.to_csv(filename, mode='a', header=False, index=False, encoding='utf-8-sig')
+
+            return jsonify({
+                "status": "success",
+                "destination": "local_csv",
+                "message": "Data successfully appended to local ssq_results.csv"
+            }), 200
+
+    except Exception as e:
+        print(f"Save endpoint error: {str(e)}")
+        return jsonify({"status": "error", "message": str(e)}), 500
+
+if __name__ == '__main__':
+    # Local running server
+    port = int(os.environ.get('PORT', 8501))
+    print(f"Starting VR SSQ Evaluation Tool server at http://localhost:{port}")
+    app.run(host='0.0.0.0', port=port, debug=True)
