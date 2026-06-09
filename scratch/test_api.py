@@ -59,5 +59,12 @@ class TestSSQSaveAPI(unittest.TestCase):
         self.assertEqual(df.iloc[0]["Phase_1_1"], 2) # (1 + 1) % 4 = 2
         self.assertEqual(df.iloc[0]["Phase_7_16"], 3) # (7 + 16) % 4 = 23 % 4 = 3
 
+    def test_index_page(self):
+        # Verify index page load
+        response = self.app.get('/')
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(b"VR Sickness Evaluation", response.data)
+
 if __name__ == '__main__':
     unittest.main()
+

@@ -1,12 +1,21 @@
-from flask import Flask, request, jsonify
+from flask import Flask, request, jsonify, send_from_directory
 import os
 import pandas as pd
 
-app = Flask(__name__)
+# Get absolute path to the directory containing this file (project_root/api/)
+api_dir = os.path.dirname(os.path.abspath(__file__))
+# Locate the public folder relative to this directory (project_root/public/)
+public_dir = os.path.abspath(os.path.join(api_dir, '..', 'public'))
 
-# Save endpoint (supports root and prefixed routing on Vercel)
+app = Flask(__name__, static_folder=public_dir, static_url_path='')
+
+# Serve index.html as the home page
+@app.route('/')
+def index():
+    return send_from_directory(app.static_folder, 'index.html')
+
+# Save endpoint
 @app.route('/api/save', methods=['POST'])
-@app.route('/', methods=['POST'])
 def save_results():
     try:
         data = request.get_json()
@@ -43,7 +52,6 @@ def save_results():
                 }), 500
         else:
             # --- Scenario A: Local Execution ---
-            # Vercel is read-only, but local running writes to CSV
             filename = "ssq_results.csv"
             
             # Reconstruct ordered columns: Subject_ID, Date, and all questions for phases 1, 3, 5, 7
